@@ -8,7 +8,7 @@ const $ = id => document.getElementById(id);
 
 const blank = () => ({
   bal: { pf: 0, thai: 0, schwab: 0, wfIn: 0, wfNow: null },
-  btc: [], gold: [],                      // {id, date, qty, house, sold, unit?, purity?}
+  btc: [], gold: [],                      // {id, date, qty, house, sold, unit?, purity?, form?, move?}
   live: { fx: null, btc: null, gold: null, at: {} },
   own: { fx: null, btc: null, gold: null }, // gold here = baht per baht-weight, 96.5%
   opt: { price: '', prem: '' }, backup: null
@@ -23,7 +23,9 @@ function clean(o) {                       // never trust stored or imported data
     .filter(e => e && pos(e.qty))
     .map(e => ({ id: newId(), date: /^\d{4}-\d\d-\d\d$/.test(e.date) ? e.date : today(),
       qty: e.qty, house: Math.min(num(e.house, 0), e.qty), sold: !!e.sold,
-      ...(k === 'gold' ? { unit: e.unit === 'g' ? 'g' : 'baht', purity: e.purity === 0.9999 ? 0.9999 : THAI } : {}) }));
+      ...(k === 'gold' ? { unit: e.unit === 'g' ? 'g' : 'baht', purity: e.purity === 0.9999 ? 0.9999 : THAI,
+        form: e.form === 'physical' ? 'physical' : 'digital',        // entries from before this existed count as digital
+        ...(e.move === true ? { move: true, house: 0, sold: false } : {}) } : {}) }));
   for (const k of ['fx', 'btc', 'gold']) {
     s.live[k] = pos(o.live?.[k]); s.own[k] = pos(o.own?.[k]); s.live.at[k] = num(o.live?.at?.[k]);
   }
@@ -46,6 +48,7 @@ const parse = t => { t = String(t).replace(/[,\s$฿%]/g, ''); return /^(\d+\.?\
 const f = (n, max = 0, min = 0) => n.toLocaleString('en-US', { maximumFractionDigits: max, minimumFractionDigits: min });
 const usd = n => n == null ? '$–' : '$' + f(n);
 const thb = n => n == null ? '฿–' : '฿' + f(n);
+const pair = v => `<b class="ink">${usd(v.usd)}</b><br><span class="dim">${thb(v.thb)}</span>`;   // dollars first, baht under
 const day = d => new Date(d + 'T12:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 
 /* ---------- money maths ---------- */
@@ -62,6 +65,7 @@ function goldBahtWeight() {                                   // ฿ for one bah
 function held(kind, list = S[kind]) {                         // all / house / savings
   const t = { all: 0, house: 0, fine: 0, fineHouse: 0 };
   for (const e of list) {
+    if (e.move) continue;                 // digital to physical: the total does not change
     const m = (e.sold ? -1 : 1) * (kind === 'gold' ? grams(e) : 1), p = e.purity ?? 1;
     t.all += m * e.qty; t.house += m * e.house;
     t.fine += m * e.qty * p; t.fineHouse += m * e.house * p;
@@ -70,6 +74,19 @@ function held(kind, list = S[kind]) {                         // all / house / s
   t.save = t.all - t.house; if (Math.abs(t.save) < 1e-9) t.save = 0;
   return t;
 }
+function forms(list = S.gold, purity = null) {                // grams held as digital / physical
+  const t = { digital: { all: 0, fine: 0 }, physical: { all: 0, fine: 0 } };
+  const add = (k, g, p) => { t[k].all += g; t[k].fine += g * p; };
+  for (const e of list) {
+    if (purity && e.purity !== purity) continue;
+    const g = e.qty * grams(e);
+    if (e.move) { add('digital', -g, e.purity); add('physical', g, e.purity); }
+    else add(e.form, e.sold ? -g : g, e.purity);
+  }
+  for (const x of Object.values(t)) for (const k in x) if (Math.abs(x[k]) < 1e-6) x[k] = 0;
+  return t;
+}
+const FORMS = [['digital', 'Digital'], ['physical', 'Physical']];
 function value(kind, qtyOrFine) {
   if (!qtyOrFine) return { usd: 0, thb: 0 };
   if (kind === 'btc') return fromUsd(btcUsd() ? qtyOrFine * btcUsd() : null);
@@ -82,12 +99,12 @@ const wefunderNow = () => S.bal.wfNow ?? S.bal.wfIn;
 function assets() {
   const b = held('btc'), g = held('gold');
   return [
-    { id: 'pf', name: 'Provident fund', main: 'thb', all: fromThb(S.bal.pf) },
-    { id: 'btc', name: 'Bitcoin', main: 'usd', sub: f(b.all, 8) + ' BTC', all: value('btc', b.all), house: value('btc', b.house), q: b, unit: ' BTC' },
-    { id: 'gold', name: 'Gold', main: 'thb', sub: f(g.all / BAHT_G, 3) + ' baht weight', all: value('gold', g.fine), house: value('gold', g.fineHouse), q: g },
-    { id: 'wf', name: 'Wefunder', main: 'usd', sub: usd(S.bal.wfIn) + ' put in', all: fromUsd(wefunderNow()) },
-    { id: 'thai', name: 'Thai savings account', main: 'thb', all: fromThb(S.bal.thai) },
-    { id: 'schwab', name: 'Charles Schwab', main: 'usd', all: fromUsd(S.bal.schwab) }
+    { id: 'pf', name: 'Provident fund', all: fromThb(S.bal.pf) },
+    { id: 'btc', name: 'Bitcoin', sub: f(b.all, 8) + ' BTC', all: value('btc', b.all), house: value('btc', b.house), q: b, unit: ' BTC' },
+    { id: 'gold', name: 'Gold', sub: f(g.all / BAHT_G, 3) + ' baht weight', all: value('gold', g.fine), house: value('gold', g.fineHouse), q: g, forms: forms() },
+    { id: 'wf', name: 'Wefunder', sub: usd(S.bal.wfIn) + ' put in', all: fromUsd(wefunderNow()) },
+    { id: 'thai', name: 'Thai savings account', all: fromThb(S.bal.thai) },
+    { id: 'schwab', name: 'Charles Schwab', all: fromUsd(S.bal.schwab) }
   ];
 }
 const isZero = v => v.usd === 0 || v.thb === 0;
@@ -110,17 +127,18 @@ function render() {
   $('warn').textContent = 'Not in this total yet, because a price is missing: ' + missing.join(', ') + '.';
 
   $('rows').innerHTML = A.map(a => {
-    const m = a.main, o = m === 'usd' ? 'thb' : 'usd', F = { usd, thb };
     const v = isZero(a.all) ? { usd: 0, thb: 0 } : a.all;
     const sp = a.q && a.q.house > 0 ? `<span class="bh num"><span>Savings ${usd(a.all.usd == null ? null : a.all.usd - a.house.usd)}</span><span>House ${usd(a.house.usd)}</span></span>` : '';
-    return `<button class="row" data-open="${a.id}"><b>${a.name}</b><b class="r num">${F[m](v[m])}</b>
-      <span class="dim num">${a.sub ?? ''}</span><span class="dim r num">${F[o](v[o])}</span>${sp}</button>`;
+    const fm = a.forms ? FORMS.map(([k, n]) => { const x = value('gold', a.forms[k].fine);
+      return `<span class="bh num"><span>${n} · ${f(a.forms[k].all / BAHT_G, 3)} baht wt</span><span><span class="ink">${usd(x.usd)}</span> ${thb(x.thb)}</span></span>`; }).join('') : '';
+    return `<button class="row" data-open="${a.id}"><b>${a.name}</b><b class="r num">${usd(v.usd)}</b>
+      <span class="dim num">${a.sub ?? ''}</span><span class="dim r num">${thb(v.thb)}</span>${fm}${sp}</button>`;
   }).join('');
 
   const bw = goldBahtWeight(), tag = k => S.own[k] ? ' (yours)' : '';
   $('pl').innerHTML = `<dt>1 US dollar${tag('fx')}</dt><dd>${fx() ? '฿' + f(fx(), 2, 2) : 'No price yet'}</dd>
     <dt>1 bitcoin${tag('btc')}</dt><dd>${btcUsd() ? usd(btcUsd()) : 'No price yet'}</dd>
-    <dt>Gold, 1 baht weight${tag('gold')}</dt><dd>${bw ? thb(bw) : 'No price yet'}</dd>`;
+    <dt>Gold, 1 baht weight${tag('gold')}</dt><dd>${bw ? pair(fromThb(bw)) : 'No price yet'}</dd>`;
   showWhen();
 }
 let busy = false, failed = [];
@@ -212,47 +230,55 @@ const qtyText = (e, q) => cur === 'btc' ? f(q, 8) + ' BTC' : f(q, 4) + (e.unit =
 function drawLedger() {
   const k = cur, h = held(k), gold = k === 'gold';
   const line = (label, q, fine) => { const v = value(k, fine);
-    return `<dt>${label}</dt><dd>${gold ? f(q / BAHT_G, 3) + ' baht wt' : f(q, 8) + ' BTC'}<br>${usd(v.usd)} · ${thb(v.thb)}</dd>`; };
-  const e = edit ?? { sold: false, unit: 'baht', purity: THAI };
+    return `<dt><span class="ink">${label}</span><br><span class="dim">${gold ? f(q / BAHT_G, 3) + ' baht wt' : f(q, 8) + ' BTC'}</span></dt><dd>${pair(v)}</dd>`; };
+  const fm = gold ? forms() : null;
+  const e = edit ?? { sold: false, unit: 'baht', purity: THAI, form: 'digital' };
   const list = [...S[k]].sort((a, b) => b.date.localeCompare(a.date) || (S[k].indexOf(b) - S[k].indexOf(a)));
   const tot = value(k, gold ? h.fine : h.all);
   sheet.innerHTML = head(gold ? 'Gold' : 'Bitcoin') + `
   <div class="sum num"><div class="big">${gold ? f(h.all / BAHT_G, 3) + ' baht weight' : f(h.all, 8) + ' BTC'}</div>
-   <div>${gold ? f(h.all, 2) + ' g · ' : ''}${gold ? thb(tot.thb) + ' · ' + usd(tot.usd) : usd(tot.usd) + ' · ' + thb(tot.thb)}</div>
-   <dl style="margin:12px 0 0">${line('Savings', h.save, gold ? h.fine - h.fineHouse : h.save)}${line('House', h.house, gold ? h.fineHouse : h.house)}</dl></div>
+   <div>${gold ? f(h.all, 2) + ' g · ' : ''}${usd(tot.usd)} · ${thb(tot.thb)}</div>
+   <dl style="margin:12px 0 0">${gold ? FORMS.map(([k, n]) => line(n, fm[k].all, fm[k].fine)).join('') : ''}${line('Savings', h.save, gold ? h.fine - h.fineHouse : h.save)}${line('House', h.house, gold ? h.fineHouse : h.house)}</dl></div>
   <h3>${edit ? 'Edit entry' : 'Add an entry'}</h3>
-  <div class="seg" style="margin-top:10px"><button data-act="buy" aria-pressed="${!e.sold}">Bought</button><button data-act="sell" aria-pressed="${!!e.sold}">Sold</button></div>
+  <div class="seg" style="margin-top:10px${gold ? ';grid-template-columns:1fr 1fr 1fr' : ''}"><button data-act="buy">Bought</button><button data-act="sell">Sold</button>${gold ? '<button data-act="move">Move</button>' : ''}</div>
+  ${gold ? `<p class="dim" data-for="move" style="margin-top:12px">Digital to physical, for when you withdraw gold from the vendor. Your total, savings and house amounts stay the same.</p>
+  <div data-for="trade"><label for="e_form">Digital or physical</label><select id="e_form"><option value="digital">Digital (held by the vendor)</option><option value="physical"${e.form === 'physical' ? ' selected' : ''}>Physical (in your hands)</option></select></div>` : ''}
   ${gold ? `<label for="e_unit">Weighed in</label><select id="e_unit"><option value="baht">Baht weight (15.244 g)</option><option value="g"${e.unit === 'g' ? ' selected' : ''}>Grams</option></select>
   <label for="e_pur">Purity</label><select id="e_pur"><option value="0.965">96.5% (Thai standard)</option><option value="0.9999"${e.purity === 0.9999 ? ' selected' : ''}>99.99%</option></select>` : ''}
   ${field('e_qty', 'Total amount', gold ? '' : 'In bitcoin', shown(e.qty), gold ? '1' : '0.01')}
-  ${field('e_house', 'How much of that is house money', 'The rest counts as savings', shown(e.house))}
-  <div class="quick"><button data-act="h0">None</button><button data-act="h5">Half</button><button data-act="h1">All</button></div>
+  ${gold ? '<div class="quick" data-for="move"><button data-act="allDigital">All digital gold of this purity</button></div>' : ''}
+  <div data-for="trade">${field('e_house', 'How much of that is house money', 'The rest counts as savings', shown(e.house))}
+  <div class="quick"><button data-act="h0">None</button><button data-act="h5">Half</button><button data-act="h1">All</button></div></div>
   <label for="e_date">Date</label><input type="date" id="e_date" value="${e.date ?? today()}">
   <p class="err" id="err" role="alert"></p>
   <button class="go" data-act="saveEntry">${edit ? 'Save changes' : 'Add entry'}</button>
   ${edit ? '<button class="alt" data-act="cancel">Cancel edit</button>' : ''}
   <h3>History</h3>
-  ${list.length ? `<ul class="log num">${list.map(x => `<li><span><b>${x.sold ? '−' : '+'}${qtyText(x, x.qty)}</b><br><span class="dim">${day(x.date)}${x.house ? ` · ${qtyText(x, x.house)} house` : ''}${x.purity === 0.9999 ? ' · 99.99%' : ''}</span></span>
+  ${list.length ? `<ul class="log num">${list.map(x => `<li><span><b>${x.move ? '→ ' : x.sold ? '−' : '+'}${qtyText(x, x.qty)}</b><br><span class="dim">${day(x.date)}${x.house ? ` · ${qtyText(x, x.house)} house` : ''}${x.move ? ' · digital to physical' : x.form ? ' · ' + x.form : ''}${x.purity === 0.9999 ? ' · 99.99%' : ''}</span></span>
    <button class="link" data-act="edit" data-id="${x.id}">Edit</button><button class="del" data-act="del" data-id="${x.id}">Delete</button></li>`).join('')}</ul>` : '<p class="dim" style="margin-top:8px">Nothing yet. To start, add what you already hold as one entry.</p>'}`;
+  press(e.move ? 'move' : e.sold ? 'sell' : 'buy');
 }
 function check(k, list) {                 // neither pot may go below zero
   const h = held(k, list);
   if (h.house < 0 || h.fineHouse < -1e-9) return 'That would leave less than zero in the house share.';
   if (h.save < 0 || h.fine - h.fineHouse < -1e-9) return 'That would leave less than zero in the savings share.';
+  if (k === 'gold') for (const [id, x] of Object.entries(forms(list))) if (x.all < 0 || x.fine < 0) return `That would leave less than zero ${id} gold.`;
   return '';
 }
 function saveEntry() {
   const err = t => { $('err').textContent = t; };
-  const qty = parse($('e_qty').value), ht = $('e_house').value.trim(), house = ht === '' ? 0 : parse(ht);
+  const mode = sheet.querySelector('.seg [aria-pressed=true]').dataset.act, move = mode === 'move';
+  const qty = parse($('e_qty').value), ht = move ? '' : $('e_house').value.trim(), house = ht === '' ? 0 : parse(ht);
   if (!qty) return err('Enter the total amount as a number above zero.');
   if (house == null) return err('Enter the house share as a number, or leave it empty.');
   if (house > qty) return err('The house share cannot be more than the total amount.');
-  const e = { id: edit?.id ?? newId(), date: $('e_date').value || today(), qty, house, sold: sheet.querySelector('[data-act=sell]').getAttribute('aria-pressed') === 'true' };
-  if (cur === 'gold') { e.unit = $('e_unit').value; e.purity = Number($('e_pur').value); }
+  const e = { id: edit?.id ?? newId(), date: $('e_date').value || today(), qty, house, sold: mode === 'sell' };
+  if (cur === 'gold') { e.unit = $('e_unit').value; e.purity = Number($('e_pur').value); e.form = $('e_form').value; if (move) e.move = true; }
   const next = edit ? S[cur].map(x => x.id === e.id ? e : x) : [...S[cur], e];
+  if (move && forms(next, e.purity).digital.all < 0) return err('You do not hold that much digital gold of this purity.');
   const bad = check(cur, next); if (bad) return err(bad);
   const was = edit; S[cur] = next; edit = null;
-  if (save()) toast(was ? 'Changes saved' : 'Entry added');
+  if (save()) toast(was ? 'Changes saved' : move ? 'Moved to physical' : 'Entry added');
   render(); draw(); dlg.scrollTop = 0;
 }
 function del(id) {
@@ -322,10 +348,24 @@ function toast(t, undo) {
 }
 dlg.addEventListener('close', () => { document.body.append($('toast')); });
 const setHouse = x => { const q = parse($('e_qty').value); if (q) $('e_house').value = x ? String(+(q * x).toFixed(8)) : '0'; else $('err').textContent = 'Enter the total amount first.'; };
-const press = sold => { for (const [a, v] of [['buy', !sold], ['sell', sold]]) sheet.querySelector(`[data-act=${a}]`).setAttribute('aria-pressed', v); };
+const press = mode => {
+  for (const b of sheet.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', b.dataset.act === mode);
+  for (const x of sheet.querySelectorAll('[data-for]')) x.hidden = (x.dataset.for === 'move') !== (mode === 'move');
+};
+const digitalLeft = p => forms(S.gold.filter(x => x.id !== edit?.id), p).digital.all;   // grams that can still be moved
+function pressMove() {
+  press('move');
+  const other = $('e_pur').value === '0.965' ? 0.9999 : THAI;
+  if (digitalLeft(Number($('e_pur').value)) <= 0 && digitalLeft(other) > 0) $('e_pur').value = String(other);
+}
+function allDigital() {
+  const g = digitalLeft(Number($('e_pur').value));
+  if (g > 0) $('e_qty').value = String(+(g / grams({ unit: $('e_unit').value })).toFixed(8));
+  else $('err').textContent = 'You have no digital gold of this purity to move.';
+}
 const ACT = {
   close: () => dlg.close(), saveEntry, saveOwn, backup, restore: () => $('file').click(),
-  buy: () => press(false), sell: () => press(true), h0: () => setHouse(0), h5: () => setHouse(.5), h1: () => setHouse(1),
+  buy: () => press('buy'), sell: () => press('sell'), move: pressMove, allDigital, h0: () => setHouse(0), h5: () => setHouse(.5), h1: () => setHouse(1),
   cancel: () => { edit = null; draw(); }, del: b => del(b.dataset.id),
   edit: b => { edit = S[cur].find(x => x.id === b.dataset.id); draw(); $('e_qty').scrollIntoView({ block: 'center' }); },
   saveBal: () => { const { v, bad } = readBal(); if (bad.length) { $('err').textContent = 'Enter numbers only, for example 250,000.'; return; }
